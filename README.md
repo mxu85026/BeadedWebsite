@@ -5,3 +5,7 @@ This starter intentionally rejects live keys. Prices are unconfirmed and the sto
 
 ## Version 0.7 custom studio
 Little Stories includes two demonstration collection builders with fixed hardware, SVG compositing, strand-only sample pricing, and shared local bag-based availability for ready-made recipes and custom selections. Ready-made demo recipes use strands 0, 1, 2. This is NOT production inventory: quantities are illustrative, local to a browser, and not decremented by paid orders. Custom checkout is deliberately blocked. Production requires actual strand images, SKU recipes, physical allocation, database transactions, expiring checkout reservations, verified Stripe webhooks and server-side pricing. Existing Stripe starter remains unchanged.
+
+Version 0.8: separate hash-routed collection builder pages and illustrated strand selection cards. Demo inventory only.
+
+Version 0.9: dedicated #bag page, quantity controls for each strand, click outside image dialog to dismiss. Demo inventory only; custom checkout remains disabled.
