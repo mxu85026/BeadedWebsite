@@ -9,3 +9,11 @@ Little Stories includes two demonstration collection builders with fixed hardwar
 Version 0.8: separate hash-routed collection builder pages and illustrated strand selection cards. Demo inventory only.
 
 Version 0.9: dedicated #bag page, quantity controls for each strand, click outside image dialog to dismiss. Demo inventory only; custom checkout remains disabled.
+
+Version 0.10: centered clickable brand logos, removed upper-left Shop button, enlarged Koko Lane logo.
+
+Version 0.11: sticky brand switch, logo header and navigation; scroll offsets follow header height.
+
+Version 0.12: Left-aligned storefront tabs with active brand styling.
+
+Version 0.13: brand tabs use cropped original logo wordmarks.
