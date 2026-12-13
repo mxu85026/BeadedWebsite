@@ -1,19 +1,26 @@
-import 'dotenv/config';
-import express from 'express';
-import Stripe from 'stripe';
-import {readFileSync} from 'node:fs';
-import {fileURLToPath} from 'node:url';
-const app=express();
-const catalog=JSON.parse(readFileSync(new URL('./catalog.json',import.meta.url),'utf8'));
-app.use(express.json({limit:'8kb'}));
-app.post('/api/checkout',async(req,res)=>{
- const ids=req.body?.ids;
- if(!Array.isArray(ids)||!ids.length||ids.length>1000||ids.some(id=>typeof id!=='string'))return res.status(400).json({error:'Invalid shopping bag.'});
- const items=ids.map(id=>catalog.find(p=>p.id===id));
- if(items.some(p=>!p))return res.status(400).json({error:'Unknown product.'});
- const key=process.env.STRIPE_SECRET_KEY;
- if(!key?.startsWith('sk_test_')||!process.env.PUBLIC_URL||items.some(p=>!p.priceId))return res.status(503).json({error:'Stripe test checkout is not configured yet.'});
- try{const stripe=new Stripe(key);const base=new URL(process.env.PUBLIC_URL).origin;const session=await stripe.checkout.sessions.create({mode:'payment',line_items:[...new Set(ids)].map(id=>({price:catalog.find(p=>p.id===id).priceId,quantity:ids.filter(x=>x===id).length})),success_url:base+'/success.html',cancel_url:base+'/',metadata:{product_ids:ids.join(',')}});res.json({url:session.url});}catch(e){console.error(e.message);res.status(502).json({error:'Unable to start checkout.'});}
-});
-app.use(express.static(fileURLToPath(new URL('./public',import.meta.url))));
-app.listen(process.env.PORT||3000);
+import {createServer} from 'node:http';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync,mkdirSync,existsSync} from 'node:fs';
+import {randomUUID,timingSafeEqual} from 'node:crypto';
+import {loadEnvFile} from 'node:process';
+if(existsSync('.env'))loadEnvFile();
+mkdirSync('data',{recursive:true});const db=new DatabaseSync('data/studio.sqlite');db.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY, json TEXT NOT NULL)');
+const catalog=JSON.parse(readFileSync('catalog.json'));const names=['Illustrated focal','Crystal accent','Pearl strand','Color accent'];const presets=['41940.jpg','41944.jpg'];
+const initial={products:catalog.map(p=>({...p,price:null,cost:0,stock:p.brand==='w'?1:0,recipe:presets.includes(p.id)?[0,1,2].map(i=>`${presets.indexOf(p.id)}-${i}`):[]})),strands:presets.flatMap((id,c)=>names.map((name,i)=>({id:`${c}-${i}`,collection:catalog.find(p=>p.id===id).name,name,price:[800,600,700,500][i],cost:0,stock:[3,4,5,4][i]}))),orders:[],events:[]};
+db.prepare('INSERT OR IGNORE INTO state VALUES(1,?)').run(JSON.stringify(initial));const read=()=>JSON.parse(db.prepare('SELECT json FROM state WHERE id=1').get().json);function tx(fn){db.exec('BEGIN IMMEDIATE');try{const s=read(),out=fn(s);db.prepare('UPDATE state SET json=? WHERE id=1').run(JSON.stringify(s));db.exec('COMMIT');return out}catch(e){db.exec('ROLLBACK');throw e}}
+const fail=m=>{throw Error(m)};const integer=n=>Number.isSafeInteger(n)&&n>=0&&n<=100000000;const lookup=(a,id)=>a.find(x=>x.id===id)||fail('Unknown SKU');
+function order(s,b){if(!Array.isArray(b.ids)||!Array.isArray(b.custom)||b.ids.length+b.custom.length<1||b.ids.length+b.custom.length>100)fail('Invalid bag');let lines=[],use={};const take=(kind,id)=>{let k=kind+':'+id;use[k]=(use[k]||0)+1};for(const id of b.ids){const p=lookup(s.products,id);if(p.price===null)fail('Price not set: '+p.name);if(p.recipe.length)p.recipe.forEach(x=>take('strands',x));else take('products',id);lines.push({name:p.name,brand:p.brand,price:p.price,components:p.recipe})}for(const x of b.custom){if(![0,1].includes(x.c)||!Array.isArray(x.sel)||!x.sel.length||x.sel.length>40||x.sel.some(i=>![0,1,2,3].includes(i)))fail('Invalid charm');const components=x.sel.map(i=>`${x.c}-${i}`);let price=0;for(const id of components){price+=lookup(s.strands,id).price;take('strands',id)}lines.push({name:lookup(s.products,presets[x.c]).name+' · Custom',brand:'k',price,components})}for(const [key,n] of Object.entries(use)){const [kind,id]=key.split(':');const p=lookup(s[kind],id);if(p.stock<n)fail('Insufficient stock: '+p.name);p.stock-=n}const o={id:randomUUID(),date:new Date().toISOString(),status:'paid',source:'manual test',lines,use,total:lines.reduce((n,l)=>n+l.price,0)};s.orders.unshift(o);s.events.unshift({date:o.date,action:'Order recorded',id:o.id});return o}
+const password=process.env.ADMIN_PASSWORD;function auth(req){const a=Buffer.from(req.headers.authorization||''),b=Buffer.from('Basic '+Buffer.from('admin:'+password).toString('base64'));return password&&a.length===b.length&&timingSafeEqual(a,b)}
+const send=(res,status,data,type='application/json')=>{res.writeHead(status,{'Content-Type':type,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(type==='application/json'?JSON.stringify(data):data)};
+async function body(req){let chunks=[],n=0;for await(const c of req){n+=c.length;if(n>12000000)fail('Request too large');chunks.push(c)}return JSON.parse(Buffer.concat(chunks).toString()||'{}')}
+createServer(async(req,res)=>{try{const path=new URL(req.url,'http://localhost').pathname;if(path==='/admin'||path.startsWith('/api/admin/')){if(!auth(req)){res.setHeader('WWW-Authenticate','Basic realm="Studio"');return send(res,401,{error:'Administrator login required. Set ADMIN_PASSWORD in .env.'})}if(req.method==='POST'&&req.headers['content-type']!=='application/json')return send(res,415,{error:'JSON required'});if(path==='/admin')return send(res,200,readFileSync('admin.html'),'text/html; charset=utf-8');if(path==='/api/admin/state'&&req.method==='GET')return send(res,200,read());if(req.method==='POST'){const b=await body(req);const result=tx(s=>{if(path==='/api/admin/product'){
+const p=b.id?lookup(s.products,b.id):{id:randomUUID(),recipe:[],priceId:null};
+for(const k of ['name','cat','sku','description']){if(typeof b[k]!=='string'||b[k].length>(k==='description'?5000:200))fail('Invalid '+k);p[k]=b[k].trim()}
+if(!p.name||!p.cat||!p.sku||!['w','k'].includes(b.brand)||!['draft','published','archived'].includes(b.status))fail('Required product fields missing');
+if(s.products.some(x=>x.id!==p.id&&(x.sku||x.id)===p.sku))fail('SKU already exists');
+if(p.recipe.length&&p.brand!==b.brand)fail('Cannot move recipe product between brands');
+for(const k of ['price','cost','stock']){if(!(k==='price'&&b[k]===null)&&!integer(b[k]))fail('Invalid '+k);if(k!=='stock'||!p.recipe.length)p[k]=b[k]}
+if(b.status==='published'&&p.price===null)fail('Set price before publishing');
+if(b.image){if(typeof b.image!=='string'||!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(b.image)||b.image.length>11000000)fail('Invalid image');p.image=b.image}
+p.brand=b.brand;p.status=b.status;if(!b.id)s.products.push(p);s.events.unshift({date:new Date().toISOString(),action:b.id?'Product updated':'Product created',id:p.id});return p}
+if(path==='/api/admin/edit'){if(!['products','strands'].includes(b.kind))fail('Invalid type');const p=lookup(s[b.kind],b.id);for(const k of ['price','cost','stock'])if(k in b){if(!(k==='price'&&b.kind==='products'&&b[k]===null)&&!integer(b[k]))fail('Invalid '+k);p[k]=b[k]}s.events.unshift({date:new Date().toISOString(),action:'Inventory updated',id:p.id});return p}if(path==='/api/admin/order')return order(s,b);if(path==='/api/admin/status'){const o=lookup(s.orders,b.id);if(!['paid','packing','shipped','cancelled'].includes(b.status)||o.status==='cancelled'||o.status==='shipped')fail('Invalid status change');if(b.status==='cancelled')for(const [key,n] of Object.entries(o.use)){const [kind,id]=key.split(':');lookup(s[kind],id).stock+=n}o.status=b.status;s.events.unshift({date:new Date().toISOString(),action:b.status==='cancelled'?'Order cancelled / inventory restored':'Order '+b.status,id:o.id});return o}fail('Unknown action')});return send(res,200,result)}}if(/^\/thumb\/[0-9]+\.(jpg|png)$/.test(path)&&existsSync('public'+path))return send(res,200,readFileSync('public'+path),'image/jpeg');if(path==='/api/catalog'){const s=read();return send(res,200,{products:s.products.map(({id,price,stock,recipe})=>({id,price,stock:recipe.length?Math.min(...recipe.map(x=>lookup(s.strands,x).stock)):stock})),strands:s.strands.map(({id,price,stock})=>({id,price,stock}))})}if(path==='/api/checkout')return send(res,503,{error:'Online payments not enabled. Inventory portal supports manual test sales.'});if(path==='/'||path==='/index.html'||path==='/success.html')return send(res,200,readFileSync('public/'+(path==='/'?'index.html':path.slice(1))),'text/html; charset=utf-8');send(res,404,{error:'Not found'})}catch(e){send(res,400,{error:e.message})}}).listen(Number(process.env.PORT||3000),process.env.HOST||'127.0.0.1');
