@@ -17,3 +17,5 @@ Version 0.11: sticky brand switch, logo header and navigation; scroll offsets fo
 Version 0.12: Left-aligned storefront tabs with active brand styling.
 
 Version 0.13: brand tabs use cropped original logo wordmarks.
+
+Version 0.14: product and bag quantity controls, grouped custom charms, shared demo strand limits. Wanderglass sample pieces limited to one; other ordinary Koko listings use a temporary cap of 99. Stripe test starter accepts repeated IDs; production stock validation pending.
